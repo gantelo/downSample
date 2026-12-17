@@ -1,5 +1,6 @@
 type Point = number[];
 type Series = Point[];
+type Values = number[];
 type Threshold = number;
 
 type Props = {
@@ -10,13 +11,14 @@ type Props = {
 const floor = Math.floor;
 const abs = Math.abs;
 
-export const singularDownSample = ({
-  series,
-  threshold,
-}: {
-  series: Point;
-  threshold: Threshold;
-}) => {
+// A coordinate the algorithm can use: not null or undefined, and a finite number once
+// coerced (numbers, and Dates, which the `* 1` below turns into timestamps).
+const isUsable = (value: unknown): boolean => value !== null && value !== undefined && Number.isFinite(Number(value));
+
+const isUsablePoint = (point: Point | null | undefined): boolean =>
+  point !== null && point !== undefined && isUsable(point[0]) && isUsable(point[1]);
+
+export const singularDownSample = ({ series, threshold }: { series: Values; threshold: Threshold }): Values => {
   const seriesToPoints = series.map((value, idx) => [idx, value]);
   return downsample({
     series: seriesToPoints,
@@ -24,11 +26,24 @@ export const singularDownSample = ({
   }).map((point) => point[1]);
 };
 
-export const downsample = ({ series, threshold }: Props): Series => {
+export const downsample = ({ series, threshold }: Props): Series =>
+  largestTriangleThreeBuckets(
+    // Points with a missing or non-finite x or y are skipped: they cannot be placed on a chart,
+    // and a NaN would poison the triangle areas of its whole bucket.
+    series.every(isUsablePoint) ? series : series.filter(isUsablePoint),
+    // A fractional threshold is rounded down; a missing or NaN one means no downsampling.
+    floor(threshold),
+  );
+
+const largestTriangleThreeBuckets = (series: Series, threshold: number): Series => {
   const seriesLength: number = series.length;
 
-  if (threshold >= seriesLength || threshold <= 0) {
+  if (!(threshold < seriesLength) || threshold <= 0) {
     return series;
+  }
+
+  if (threshold === 1) {
+    return [series[0]];
   }
 
   const sampled: Series = [];
@@ -70,15 +85,17 @@ export const downsample = ({ series, threshold }: Props): Series => {
     const pointTriangleY = series[initialPointInTriangle][1] * 1;
 
     maxArea = area = -1;
+    // Start from the bucket's first point, so a bucket always yields one even if every
+    // area overflows to NaN
+    maxAreaPoint = series[rangeOffs];
+    nextPointInTriangle = rangeOffs;
 
     for (; rangeOffs < rangeTo; rangeOffs++) {
       // Calculate triangle area over three buckets
       area =
         abs(
-          (pointTriangleX - averageX) *
-            (series[rangeOffs][1] - pointTriangleY) -
-            (pointTriangleX - series[rangeOffs][0]) *
-              (averageY - pointTriangleY)
+          (pointTriangleX - averageX) * (series[rangeOffs][1] - pointTriangleY) -
+            (pointTriangleX - series[rangeOffs][0]) * (averageY - pointTriangleY),
         ) * 0.5;
       if (area > maxArea) {
         maxArea = area;
